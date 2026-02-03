@@ -2,8 +2,8 @@
  * Story and component file parsers
  */
 
-const fs = require('fs');
-const path = require('path');
+const fs = require("fs");
+const path = require("path");
 
 /**
  * Extract JSDoc comments and metadata from component file
@@ -14,16 +14,18 @@ function extractComponentDocs(componentFilePath) {
       return null;
     }
 
-    const content = fs.readFileSync(componentFilePath, 'utf8');
+    const content = fs.readFileSync(componentFilePath, "utf8");
     const docs = {
       properties: {},
-      description: '',
+      description: "",
     };
 
     // Extract class/component description
-    const classDocMatch = content.match(/\/\*\*\s*([\s\S]*?)\s*\*\/\s*(?:@Component|export\s+(?:default\s+)?(?:function|class|const))/);
+    const classDocMatch = content.match(
+      /\/\*\*\s*([\s\S]*?)\s*\*\/\s*(?:@Component|export\s+(?:default\s+)?(?:function|class|const))/,
+    );
     if (classDocMatch) {
-      docs.description = classDocMatch[1].replace(/^\s*\*\s?/gm, '').trim();
+      docs.description = classDocMatch[1].replace(/^\s*\*\s?/gm, "").trim();
     }
 
     // Extract selector (Angular)
@@ -42,56 +44,206 @@ function extractComponentDocs(componentFilePath) {
     const templateUrlMatch = content.match(/templateUrl:\s*['"]([^'"]+)['"]/);
     if (templateUrlMatch) {
       docs.templateUrl = templateUrlMatch[1];
-      const templatePath = path.resolve(path.dirname(componentFilePath), templateUrlMatch[1]);
+      const templatePath = path.resolve(
+        path.dirname(componentFilePath),
+        templateUrlMatch[1],
+      );
       if (fs.existsSync(templatePath)) {
-        docs.template = fs.readFileSync(templatePath, 'utf8').trim();
+        docs.template = fs.readFileSync(templatePath, "utf8").trim();
       }
     }
 
     // Extract Angular @Input/@Output properties
-    const propDocRegex = /\/\*\*\s*([\s\S]*?)\s*\*\/\s*@(Input|Output)\(\)\s*(\w+)/g;
+    const propDocRegex =
+      /\/\*\*\s*([\s\S]*?)\s*\*\/\s*@(Input|Output)\(\)\s*(\w+)/g;
     let match;
     while ((match = propDocRegex.exec(content)) !== null) {
-      const description = match[1].replace(/^\s*\*\s?/gm, '').trim();
+      const description = match[1].replace(/^\s*\*\s?/gm, "").trim();
       const decorator = match[2];
       const propertyName = match[3];
-      const isRequired = description.includes('@required');
+      const isRequired = description.includes("@required");
+
+      // Extract control type from JSDoc
+      const controlMatch = description.match(/@control\s*(['"])([^'"]+)\1/);
+      const controlType = controlMatch ? controlMatch[2] : undefined;
+
+      // Extract range information from JSDoc tags
+      const minMatch = description.match(/@min\s+(\d+)/);
+      const maxMatch = description.match(/@max\s+(\d+)/);
+      const stepMatch = description.match(/@step\s+(\d+(\.\d+)?)/);
 
       docs.properties[propertyName] = {
-        description: description.replace(/@required/g, '').trim(),
+        description: description
+          .replace(/@(required|control|min|max|step)\s+\S+/g, "")
+          .trim(),
         type: decorator.toLowerCase(),
         required: isRequired,
+        control: controlType,
+        range: {
+          min: minMatch ? Number(minMatch[1]) : undefined,
+          max: maxMatch ? Number(maxMatch[1]) : undefined,
+          step: stepMatch ? Number(stepMatch[1]) : undefined,
+        },
       };
     }
 
     // Extract React props (from PropTypes or TypeScript interface)
-    const propsInterfaceMatch = content.match(/interface\s+\w*Props\s*\{([\s\S]*?)\}/);
+    const propsInterfaceMatch = content.match(
+      /interface\s+\w*Props\s*\{([\s\S]*?)\}/,
+    );
     if (propsInterfaceMatch) {
       const propsStr = propsInterfaceMatch[1];
       const propRegex = /\/\*\*\s*([\s\S]*?)\s*\*\/\s*(\w+)(\?)?:\s*([^;]+)/g;
+      let match;
       while ((match = propRegex.exec(propsStr)) !== null) {
-        const description = match[1].replace(/^\s*\*\s?/gm, '').trim();
+        const description = match[1].replace(/^\s*\*\s?/gm, "").trim();
         const propName = match[2];
         const optional = !!match[3];
-        const propType = match[4].trim();
+        let propType = match[4].trim();
+
+        // Handle complex types (objects, arrays, unions)
+        if (propType.includes("{")) {
+          // Extract object type structure
+          const objectTypeMatch = propType.match(/\{([^}]+)\}/);
+          if (objectTypeMatch) {
+            const innerProps = objectTypeMatch[1]
+              .split(";")
+              .map((p) => p.trim())
+              .filter((p) => p.length > 0);
+            const objectStructure = {};
+            innerProps.forEach((innerProp) => {
+              const innerMatch = innerProp.match(/(\w+)(\?)?:\s*([^,]+)/);
+              if (innerMatch) {
+                const innerName = innerMatch[1];
+                const innerOptional = !!innerMatch[2];
+                const innerType = innerMatch[3].trim();
+                objectStructure[innerName] = {
+                  type: innerType,
+                  required: !innerOptional,
+                };
+              }
+            });
+            propType = {
+              type: "object",
+              properties: objectStructure,
+            };
+          }
+        } else if (propType.includes("|")) {
+          // Handle union types
+          const unionTypes = propType.split("|").map((t) => t.trim());
+          propType = {
+            type: "union",
+            types: unionTypes,
+          };
+        } else if (propType.includes("[]")) {
+          // Handle array types
+          propType = {
+            type: "array",
+            itemType: propType.replace("[]", "").trim(),
+          };
+        }
+
+        // Extract range information from JSDoc tags
+        const minMatch = description.match(/@min\s+(\d+)/);
+        const maxMatch = description.match(/@max\s+(\d+)/);
+        const stepMatch = description.match(/@step\s+(\d+(\.\d+)?)/);
 
         docs.properties[propName] = {
-          description,
+          description: description.replace(/@(min|max|step)\s+\S+/g, "").trim(),
           tsType: propType,
           required: !optional,
+          range: {
+            min: minMatch ? Number(minMatch[1]) : undefined,
+            max: maxMatch ? Number(maxMatch[1]) : undefined,
+            step: stepMatch ? Number(stepMatch[1]) : undefined,
+          },
         };
       }
     }
 
     // Extract TypeScript property types
     const propTypeRegex = /(\w+)(?:\?)?:\s*([^=;]+)(?:\s*=\s*([^;]+))?;/g;
+    let match;
     while ((match = propTypeRegex.exec(content)) !== null) {
       const propertyName = match[1];
-      const type = match[2].trim();
+      let type = match[2].trim();
       const defaultValue = match[3] ? match[3].trim() : undefined;
+
+      // Handle complex types (objects, arrays, unions)
+      if (type.includes("{")) {
+        // Extract object type structure
+        const objectTypeMatch = type.match(/\{([^}]+)\}/);
+        if (objectTypeMatch) {
+          const innerProps = objectTypeMatch[1]
+            .split(";")
+            .map((p) => p.trim())
+            .filter((p) => p.length > 0);
+          const objectStructure = {};
+          innerProps.forEach((innerProp) => {
+            const innerMatch = innerProp.match(/(\w+)(\?)?:\s*([^,]+)/);
+            if (innerMatch) {
+              const innerName = innerMatch[1];
+              const innerOptional = !!innerMatch[2];
+              const innerType = innerMatch[3].trim();
+              objectStructure[innerName] = {
+                type: innerType,
+                required: !innerOptional,
+              };
+            }
+          });
+          type = {
+            type: "object",
+            properties: objectStructure,
+          };
+        }
+      } else if (type.includes("|")) {
+        // Handle union types
+        const unionTypes = type.split("|").map((t) => t.trim());
+        type = {
+          type: "union",
+          types: unionTypes,
+        };
+      } else if (type.includes("[]")) {
+        // Handle array types
+        type = {
+          type: "array",
+          itemType: type.replace("[]", "").trim(),
+        };
+      }
+
+      // Extract control type from JSDoc
+      const controlMatch = content.match(
+        new RegExp(
+          `\\/\\*\\*[^*]*\\*+(?:[^*^/][^*]*\\*+)*\\/\\s*${propertyName}\\s*:\\s*[^@]*@control\\s*(['"])([^'"]+)\\1`,
+        ),
+      );
+      const controlType = controlMatch ? controlMatch[2] : undefined;
+
+      // Extract range information from JSDoc tags
+      const minMatch = content.match(
+        new RegExp(
+          `\\/\\*\\*[^*]*\\*+(?:[^*^/][^*]*\\*+)*\\/\\s*${propertyName}\\s*[^@]*@min\\s+(\\d+)`,
+        ),
+      );
+      const maxMatch = content.match(
+        new RegExp(
+          `\\/\\*\\*[^*]*\\*+(?:[^*^/][^*]*\\*+)*\\/\\s*${propertyName}\\s*[^@]*@max\\s+(\\d+)`,
+        ),
+      );
+      const stepMatch = content.match(
+        new RegExp(
+          `\\/\\*\\*[^*]*\\*+(?:[^*^/][^*]*\\*+)*\\/\\s*${propertyName}\\s*[^@]*@step\\s+(\\d+(\\.\\d+)?)`,
+        ),
+      );
 
       if (docs.properties[propertyName]) {
         docs.properties[propertyName].tsType = type;
+        docs.properties[propertyName].control = controlType;
+        docs.properties[propertyName].range = {
+          min: minMatch ? Number(minMatch[1]) : undefined,
+          max: maxMatch ? Number(maxMatch[1]) : undefined,
+          step: stepMatch ? Number(stepMatch[1]) : undefined,
+        };
         if (defaultValue) {
           docs.properties[propertyName].defaultValue = defaultValue;
         }
@@ -99,15 +251,68 @@ function extractComponentDocs(componentFilePath) {
     }
 
     // Extract component code
-    const classMatch = content.match(/@Component[\s\S]*?export\s+class\s+\w+[\s\S]*?\n\}/);
+    const classMatch = content.match(
+      /@Component[\s\S]*?export\s+class\s+\w+[\s\S]*?\n\}/,
+    );
     if (classMatch) {
       docs.componentCode = classMatch[0];
     }
 
     // React functional component
-    const funcMatch = content.match(/export\s+(?:default\s+)?function\s+\w+[\s\S]*?\n\}/);
+    const funcMatch = content.match(
+      /export\s+(?:default\s+)?function\s+\w+[\s\S]*?\n\}/,
+    );
     if (funcMatch && !docs.componentCode) {
       docs.componentCode = funcMatch[0];
+    }
+
+    // Extract argTypes from Storybook stories for control type information
+    const argTypesMatch = content.match(/argTypes:\s*\{([\s\S]*?)\}/);
+    if (argTypesMatch) {
+      const argTypesContent = argTypesMatch[1];
+      const propRegex = /(\w+):\s*\{([^}]+)\}/g;
+      let argMatch;
+      while ((argMatch = propRegex.exec(argTypesContent)) !== null) {
+        const propName = argMatch[1];
+        const argTypeContent = argMatch[2];
+
+        // Extract control type
+        const controlMatch = argTypeContent.match(
+          /control:\s*['"]([^'"]+)['"]/,
+        );
+        const controlType = controlMatch ? controlMatch[1] : undefined;
+
+        // Extract range information
+        const minMatch = argTypeContent.match(/min:\s*(\d+)/);
+        const maxMatch = argTypeContent.match(/max:\s*(\d+)/);
+        const stepMatch = argTypeContent.match(/step:\s*(\d+(\.\d+)?)/);
+
+        // Extract options for select controls
+        const optionsMatch = argTypeContent.match(/options:\s*\[([^\]]+)\]/);
+        const options = optionsMatch
+          ? optionsMatch[1].split(",").map((o) => o.trim().replace(/['"]/g, ""))
+          : undefined;
+
+        if (docs.properties[propName]) {
+          if (controlType) {
+            docs.properties[propName].control = controlType;
+          }
+          docs.properties[propName].range = {
+            min: minMatch
+              ? Number(minMatch[1])
+              : docs.properties[propName].range?.min,
+            max: maxMatch
+              ? Number(maxMatch[1])
+              : docs.properties[propName].range?.max,
+            step: stepMatch
+              ? Number(stepMatch[1])
+              : docs.properties[propName].range?.step,
+          };
+          if (options) {
+            docs.properties[propName].options = options;
+          }
+        }
+      }
     }
 
     return docs;
@@ -125,7 +330,7 @@ function extractStoryExamples(storyFilePath) {
       return null;
     }
 
-    const content = fs.readFileSync(storyFilePath, 'utf8');
+    const content = fs.readFileSync(storyFilePath, "utf8");
     const examples = {
       stories: {},
       imports: [],
@@ -139,18 +344,23 @@ function extractStoryExamples(storyFilePath) {
     }
 
     // Extract meta/default export
-    const metaMatch = content.match(/const\s+meta[^=]*=\s*\{[\s\S]*?\};?\s*export\s+default\s+meta/);
+    const metaMatch = content.match(
+      /const\s+meta[^=]*=\s*\{[\s\S]*?\};?\s*export\s+default\s+meta/,
+    );
     if (metaMatch) {
       examples.meta = metaMatch[0];
     } else {
-      const altMetaMatch = content.match(/export\s+default\s+\{[\s\S]*?\}\s*(?:as|;)/);
+      const altMetaMatch = content.match(
+        /export\s+default\s+\{[\s\S]*?\}\s*(?:as|;)/,
+      );
       if (altMetaMatch) {
         examples.meta = altMetaMatch[0];
       }
     }
 
     // Extract each story export
-    const storyRegex = /export\s+const\s+(\w+)(?::\s*\w+)?\s*=\s*\{([\s\S]*?)\};/g;
+    const storyRegex =
+      /export\s+const\s+(\w+)(?::\s*\w+)?\s*=\s*\{([\s\S]*?)\};/g;
     let match;
     while ((match = storyRegex.exec(content)) !== null) {
       const storyName = match[1];
@@ -160,12 +370,15 @@ function extractStoryExamples(storyFilePath) {
       let args = {};
       if (argsMatch) {
         const argsStr = argsMatch[1];
-        const argLines = argsStr.split(',');
-        argLines.forEach(line => {
-          const colonIdx = line.indexOf(':');
+        const argLines = argsStr.split(",");
+        argLines.forEach((line) => {
+          const colonIdx = line.indexOf(":");
           if (colonIdx > 0) {
             const key = line.substring(0, colonIdx).trim();
-            let value = line.substring(colonIdx + 1).trim().replace(/,\s*$/, '');
+            let value = line
+              .substring(colonIdx + 1)
+              .trim()
+              .replace(/,\s*$/, "");
             if (key) args[key] = value;
           }
         });
@@ -190,7 +403,7 @@ function parseStoryFile(filePath, storyId, projectDir) {
   try {
     if (!fs.existsSync(filePath)) return null;
 
-    const content = fs.readFileSync(filePath, 'utf8');
+    const content = fs.readFileSync(filePath, "utf8");
     const storyData = { id: storyId, filePath };
 
     // Extract component reference
@@ -199,15 +412,21 @@ function parseStoryFile(filePath, storyId, projectDir) {
       storyData.component = componentMatch[1];
 
       // Find component file
-      const importMatch = content.match(new RegExp(`import\\s*\\{[^}]*${componentMatch[1]}[^}]*\\}\\s*from\\s*['"]([^'"]+)['"]`));
+      const importMatch = content.match(
+        new RegExp(
+          `import\\s*\\{[^}]*${componentMatch[1]}[^}]*\\}\\s*from\\s*['"]([^'"]+)['"]`,
+        ),
+      );
       if (importMatch) {
         const storyDir = path.dirname(filePath);
         let componentFilePath = path.resolve(storyDir, importMatch[1]);
-        
+
         // Try different extensions
-        const extensions = ['.ts', '.tsx', '.js', '.jsx', '.vue', '.svelte'];
+        const extensions = [".ts", ".tsx", ".js", ".jsx", ".vue", ".svelte"];
         for (const ext of extensions) {
-          const fullPath = componentFilePath.endsWith(ext) ? componentFilePath : componentFilePath + ext;
+          const fullPath = componentFilePath.endsWith(ext)
+            ? componentFilePath
+            : componentFilePath + ext;
           if (fs.existsSync(fullPath)) {
             const componentDocs = extractComponentDocs(fullPath);
             if (componentDocs) {
@@ -220,7 +439,9 @@ function parseStoryFile(filePath, storyId, projectDir) {
     }
 
     // Extract argTypes
-    const argTypesBlockMatch = content.match(/argTypes:\s*\{([\s\S]*?)\},?\s*(?:\/\/|args:|tags:|$)/);
+    const argTypesBlockMatch = content.match(
+      /argTypes:\s*\{([\s\S]*?)\},?\s*(?:\/\/|args:|tags:|$)/,
+    );
     if (argTypesBlockMatch) {
       storyData.argTypes = {};
       const propRegex = /(\w+):\s*\{([^{}]*)\}/g;
@@ -234,23 +455,33 @@ function parseStoryFile(filePath, storyId, projectDir) {
     }
 
     // Extract story-specific args
-    const storyName = storyId.split('--')[1];
-    if (storyName && storyName !== 'docs') {
-      const pascalName = storyName.split('-').map(p => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase()).join('');
-      const storyPattern = new RegExp(`export\\s+const\\s+${pascalName}[^=]*=\\s*\\{[^}]*args:\\s*\\{([^}]+)\\}`, 's');
+    const storyName = storyId.split("--")[1];
+    if (storyName && storyName !== "docs") {
+      const pascalName = storyName
+        .split("-")
+        .map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase())
+        .join("");
+      const storyPattern = new RegExp(
+        `export\\s+const\\s+${pascalName}[^=]*=\\s*\\{[^}]*args:\\s*\\{([^}]+)\\}`,
+        "s",
+      );
       const storyMatch = content.match(storyPattern);
 
       if (storyMatch) {
         storyData.args = {};
-        const argLines = storyMatch[1].split(',');
-        argLines.forEach(line => {
-          const colonIdx = line.indexOf(':');
+        const argLines = storyMatch[1].split(",");
+        argLines.forEach((line) => {
+          const colonIdx = line.indexOf(":");
           if (colonIdx > 0) {
             const key = line.substring(0, colonIdx).trim();
-            let value = line.substring(colonIdx + 1).trim().replace(/,\s*$/, '').replace(/^['"]|['"]$/g, '');
-            if (value === 'true') value = true;
-            else if (value === 'false') value = false;
-            else if (!isNaN(value) && value !== '') value = Number(value);
+            let value = line
+              .substring(colonIdx + 1)
+              .trim()
+              .replace(/,\s*$/, "")
+              .replace(/^['"]|['"]$/g, "");
+            if (value === "true") value = true;
+            else if (value === "false") value = false;
+            else if (!isNaN(value) && value !== "") value = Number(value);
             if (key) storyData.args[key] = value;
           }
         });
@@ -266,26 +497,33 @@ function parseStoryFile(filePath, storyId, projectDir) {
 /**
  * Generate HTML usage example
  */
-function generateUsageExample(selector, args, storyName, framework = 'angular') {
+function generateUsageExample(
+  selector,
+  args,
+  storyName,
+  framework = "angular",
+) {
   if (!selector) return null;
 
   const attrs = Object.entries(args || {})
     .map(([key, value]) => {
-      if (value === 'true' || value === true) {
-        return framework === 'angular' ? `[${key}]="true"` : `${key}={true}`;
+      if (value === "true" || value === true) {
+        return framework === "angular" ? `[${key}]="true"` : `${key}={true}`;
       }
-      if (value === 'false' || value === false) {
-        return framework === 'angular' ? `[${key}]="false"` : `${key}={false}`;
+      if (value === "false" || value === false) {
+        return framework === "angular" ? `[${key}]="false"` : `${key}={false}`;
       }
-      if (typeof value === 'string') {
+      if (typeof value === "string") {
         if (value.startsWith("'") || value.startsWith('"')) {
           return `${key}=${value}`;
         }
         return `${key}="${value}"`;
       }
-      return framework === 'angular' ? `[${key}]="${value}"` : `${key}={${value}}`;
+      return framework === "angular"
+        ? `[${key}]="${value}"`
+        : `${key}={${value}}`;
     })
-    .join('\n    ');
+    .join("\n    ");
 
   return `<!-- ${storyName} Example -->\n<${selector}\n    ${attrs}>\n</${selector}>`;
 }
@@ -296,4 +534,3 @@ module.exports = {
   parseStoryFile,
   generateUsageExample,
 };
-
